@@ -50,12 +50,6 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
       .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
       .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
 
-    // if (clock().toDateString() !== counterDay) {
-    //   counterDay = clock().toDateString();
-    //   leadsToday = 0;
-    // }
-    // leadsToday += 1;
-
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
@@ -86,8 +80,11 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json(rows);
   });
 
-  app.get('/api/leads/:id', requireUser, (req, res) => {
-    const lead = db.prepare('SELECT * FROM leads WHERE id = ?').get(Number(req.params.id));
+    app.get('/api/leads/:id', requireUser, (req, res) => {
+    const scope = leadScope(req.user);
+    const lead = db
+      .prepare(`SELECT * FROM leads WHERE id = ? AND ${scope.where}`)
+      .get(Number(req.params.id), ...scope.params);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const notes = db
