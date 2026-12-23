@@ -69,3 +69,37 @@ test('lead list uses a fixed number of queries, not one per lead', async () => {
   assert.ok(queries <= 3, `expected at most 3 queries, got ${queries}`);
   await t.close();
 });
+
+
+test('a manager only sees leads from their own team', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 1, role: 'admin', team: 'sales' });
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+  await t.request('/api/leads', { method: 'POST', body: { name: 'S', email: 's@mail.example', message: 'Hi', team: 'sales' } });
+  await t.request('/api/leads', { method: 'POST', body: { name: 'A', email: 'a@mail.example', message: 'Hi', team: 'accounts' } });
+
+  const managerList = await t.request('/api/leads', { userId: 2 });
+  assert.equal(managerList.status, 200);
+  assert.deepEqual(managerList.body.map((lead) => lead.team), ['sales']);
+
+  const adminList = await t.request('/api/leads', { userId: 1 });
+  assert.equal(adminList.body.length, 2);
+  await t.close();
+});
+
+test('a user cannot open or add notes to another team lead', async () => {
+  const t = await startTestServer();
+  addUser(t.db, { id: 2, role: 'manager', team: 'sales' });
+  const created = await t.request('/api/leads', {
+    method: 'POST',
+    body: { name: 'A', email: 'a@mail.example', message: 'Hi', team: 'accounts' },
+  });
+  const id = created.body.id;
+
+  const read = await t.request(`/api/leads/${id}`, { userId: 2 });
+  assert.equal(read.status, 404);
+
+  const write = await t.request(`/api/leads/${id}/notes`, { method: 'POST', userId: 2, body: { text: 'hello' } });
+  assert.equal(write.status, 404);
+  await t.close();
+});
