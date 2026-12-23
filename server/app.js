@@ -9,10 +9,6 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   const app = express();
   app.use(express.json());
 
-  // Counter for the dashboard. Reset when the day changes.
-  // let leadsToday = 0;
-  // let counterDay = clock().toDateString();
-
   function currentUser(req) {
     const id = Number(req.get('x-user-id'));
     if (!id) return null;
@@ -40,31 +36,40 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     }
     const leadTeam = TEAMS.includes(team) ? team : 'sales';
 
+    // Save first: the unique index rejects a repeat of the same submission.
+    const result = db
+      .prepare(
+        `INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO NOTHING`,
+      )
+      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id || null);
+
+    if (result.changes === 0) {
+      const { id } = db.prepare('SELECT id FROM leads WHERE submission_id = ?').get(submission_id);
+      return res.status(200).json({ id });
+    }
+
     await mailer.send({
-      to: email,
+      to: email.trim(),
       subject: 'Thanks for your enquiry',
       body: `Hi ${name.trim()}, thanks for getting in touch. Our ${leadTeam} team will reply shortly.`,
     });
 
-    const result = db
-      .prepare('INSERT INTO leads (name, email, phone, message, team, submission_id) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(name.trim(), email.trim(), phone ?? null, message.trim(), leadTeam, submission_id ?? null);
-
     res.status(201).json({ id: Number(result.lastInsertRowid) });
   });
 
- app.get('/api/stats', (req, res) => {
-  const now = clock();
-  const ymd = new Date(now.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
-  const start = new Date(`${ymd}T00:00:00.000+05:30`);
-  const end = new Date(`${ymd}T23:59:59.999+05:30`);
-  const { count } = db
-    .prepare('SELECT COUNT(*) AS count FROM leads WHERE created_at >= ? AND created_at <= ?')
-    .get(start.toISOString(), end.toISOString());
-  res.json({ leadsToday: count });
-});
+  // Count from the database so every Lambda copy gives the same number.
+  app.get('/api/stats', (req, res) => {
+    const ymd = new Date(clock().getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const start = new Date(`${ymd}T00:00:00.000+05:30`);
+    const end = new Date(`${ymd}T23:59:59.999+05:30`);
+    const { count } = db
+      .prepare('SELECT COUNT(*) AS count FROM leads WHERE created_at >= ? AND created_at <= ?')
+      .get(start.toISOString(), end.toISOString());
+    res.json({ leadsToday: count });
+  });
 
-    app.get('/api/leads', requireUser, (req, res) => {
+  app.get('/api/leads', requireUser, (req, res) => {
     const scope = leadScope(req.user);
     const rows = db
       .prepare(
@@ -80,7 +85,7 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
     res.json(rows);
   });
 
-    app.get('/api/leads/:id', requireUser, (req, res) => {
+  app.get('/api/leads/:id', requireUser, (req, res) => {
     const scope = leadScope(req.user);
     const lead = db
       .prepare(`SELECT * FROM leads WHERE id = ? AND ${scope.where}`)
@@ -101,7 +106,11 @@ export function createApp({ db, mailer = createMailer(db), clock = () => new Dat
   app.post('/api/leads/:id/notes', requireUser, (req, res) => {
     const text = req.body?.text?.trim();
     if (!text) return res.status(400).json({ error: 'Note text is required' });
-    const lead = db.prepare('SELECT id FROM leads WHERE id = ?').get(Number(req.params.id));
+
+    const scope = leadScope(req.user);
+    const lead = db
+      .prepare(`SELECT id FROM leads WHERE id = ? AND ${scope.where}`)
+      .get(Number(req.params.id), ...scope.params);
     if (!lead) return res.status(404).json({ error: 'Lead not found' });
 
     const result = db
